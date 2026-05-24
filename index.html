@@ -9,6 +9,9 @@
 <meta name="apple-mobile-web-app-title" content="ჩემი ბიბლიოთეკა">
 <meta name="theme-color" content="#2a1d12">
 <title>Niko's Library · წიგნები</title>
+<script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <style>
 /* ==============================================================
    NIKO'S LIBRARY — "The Ledger"
@@ -601,6 +604,22 @@ footer.colophon .orn{ color: var(--accent); padding: 0 8px; opacity:.7; }
 .themeswitch button:hover{ color: var(--ink); }
 .themeswitch svg{ width:16px; height:16px; }
 
+/* ---- Cloud sync auth control + read-only gating ---- */
+.authbar{ position:fixed; top:14px; left:14px; z-index:20; }
+.authbtn{ font-family:var(--sans); font-size:12px; padding:7px 13px; border-radius:999px;
+  background:var(--paper); border:1px solid var(--paper-edge); color:var(--ink-2);
+  box-shadow:var(--shadow-card); cursor:pointer; transition:color .2s var(--ease), border-color .2s var(--ease); }
+.authbtn:hover{ color:var(--ink); border-color:var(--accent); }
+body.can-edit .authbtn{ color:var(--accent-2); border-color:var(--accent-2); }
+.clouddot{ display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:1px; }
+body.can-edit .clouddot{ background:var(--accent-2); }
+/* read-only visitors: hide the editing affordances */
+body:not(.can-edit) .addbox{ display:none; }
+body:not(.can-edit) .add-collapse{ display:none; }
+body:not(.can-edit) .toprow .searchwrap{ flex-basis:100%; }
+body:not(.can-edit) .readtoggle{ pointer-events:none; cursor:default; }
+@media (max-width:720px){ .authbar{ top:auto; bottom:14px; left:14px; } }
+
 @media (max-width: 720px){
   .stats{ grid-template-columns: 1fr; }
   .stat .num{ font-size: 44px; }
@@ -633,6 +652,7 @@ footer.colophon .orn{ color: var(--accent); padding: 0 8px; opacity:.7; }
 
 <canvas class="motes" aria-hidden="true"></canvas>
 
+<div class="authbar"><button id="authBtn" class="authbtn"><span class="clouddot"></span>Sign in to edit</button></div>
 <div class="themeswitch" role="group" aria-label="თემა">
   <button data-set-theme="day" title="დილა — Day" aria-pressed="false">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
@@ -1239,7 +1259,7 @@ function wire(){
       for (const b of DATA.books){ if (bookKey(b) === key && (b.read === "yes" || b.read === true)){ cur = true; break; } }
       const next = cur ? "" : "yes";
       for (const b of DATA.books){ if (bookKey(b) === key) b.read = next; }
-      const ov = loadReadOv(); ov[key] = next ? 1 : 0; saveReadOv(ov);
+      cloudSave();
       DATA.totals = computeTotals();
       renderStats(); render();
       return;
@@ -1395,6 +1415,76 @@ function applyReadOverrides(){
   for (const b of DATA.books){ const k = bookKey(b); if (k in ov) b.read = ov[k] ? "yes" : ""; }
 }
 
+/* ===================== Cloud sync (Firebase Firestore) =====================
+   The library now lives in one Firestore document (library/main). The page
+   paints instantly from the embedded snapshot, then Firestore replaces it
+   with the live cloud copy and keeps phone + computer in sync. Offline edits
+   queue locally and flush automatically when back online. Writing is allowed
+   only when signed in as the owner (enforced by the security rule). */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyD5PqoK4YNK5sykfWNLDFfjOfuaUhVINm8",
+  authDomain: "library-120306.firebaseapp.com",
+  projectId: "library-120306",
+  storageBucket: "library-120306.firebasestorage.app",
+  messagingSenderId: "299762248575",
+  appId: "1:299762248575:web:d0b0f0427fca54c9e8084a"
+};
+const OWNER_EMAIL = "nikoabuladze2018@gmail.com";
+let _db = null, _auth = null, _docRef = null, _seeded = false;
+
+function cloudPayload(){
+  return {
+    books: DATA.books || [],
+    wishlist: DATA.wishlist || [],
+    elsewhere: DATA.elsewhere || [],
+    penguin: DATA.penguin || { classic:[], modern:[] },
+    updatedAt: Date.now()
+  };
+}
+function cloudSave(){
+  if (!_docRef) return;
+  _docRef.set(cloudPayload()).catch(e => console.warn("cloud save failed:", e && e.message));
+}
+function applyCloud(d){
+  DATA.books     = d.books     || [];
+  DATA.wishlist  = d.wishlist  || [];
+  DATA.elsewhere = d.elsewhere || [];
+  DATA.penguin   = d.penguin   || { classic:[], modern:[] };
+  DATA.totals = computeTotals();
+  renderTabs(); renderStats(); render();
+}
+function updateAuthUI(user){
+  const owner = !!(user && user.email && user.email.toLowerCase() === OWNER_EMAIL);
+  document.body.classList.toggle("can-edit", owner);
+  const btn = document.getElementById("authBtn");
+  if (!btn) return;
+  if (owner)      btn.innerHTML = '<span class="clouddot"></span>Editing on — sign out';
+  else if (user)  btn.innerHTML = '<span class="clouddot"></span>Wrong account — sign out';
+  else            btn.innerHTML = '<span class="clouddot"></span>Sign in to edit';
+}
+function initFirebase(){
+  if (typeof firebase === "undefined" || !firebase.initializeApp) return; // SDK unavailable (offline/local) -> stay on embedded snapshot
+  try { firebase.initializeApp(FIREBASE_CONFIG); } catch(e){}
+  _db = firebase.firestore();
+  try { _db.enablePersistence({ synchronizeTabs:true }).catch(()=>{}); } catch(e){}
+  _auth = firebase.auth();
+  _docRef = _db.collection("library").doc("main");
+
+  _docRef.get().then(snap => {
+    if (!snap.exists && !_seeded){ _seeded = true; return _docRef.set(cloudPayload()); } // one-time seed from embedded snapshot
+  }).catch(()=>{}).then(() => {
+    _docRef.onSnapshot(snap => { if (snap.exists) applyCloud(snap.data()); },
+                       err => console.warn("snapshot error:", err && err.message));
+  });
+
+  _auth.onAuthStateChanged(updateAuthUI);
+  const btn = document.getElementById("authBtn");
+  if (btn) btn.addEventListener("click", () => {
+    if (_auth.currentUser) { _auth.signOut(); }
+    else { _auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e => alert("Sign-in failed: " + (e && e.message))); }
+  });
+}
+
 function refreshAll(){ DATA.totals = computeTotals(); renderTabs(); renderStats(); render(); }
 
 function syncAbChecks(){
@@ -1421,7 +1511,7 @@ function addBook(){
   };
   const bucket = want ? "wishlist" : "books";
   if (want) DATA.wishlist.push(book); else DATA.books.push(book);
-  const adds = loadUserAdds(); adds.push({ bucket, book }); saveUserAdds(adds);
+  cloudSave();
   state.view = want ? "__wishlist__" : book.category;
   localStorage.setItem("libActive_v3", state.view);
   refreshAll();
@@ -1448,8 +1538,6 @@ function wireAddBook(){
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  applyStoredAdds();
-  applyReadOverrides();
   DATA.totals = computeTotals();
   renderTabs();
   renderStats();
@@ -1457,6 +1545,7 @@ document.addEventListener("DOMContentLoaded", () => {
   wire();
   wireAddBook();
   startMotes();
+  initFirebase();
 });
 
 const style = document.createElement("style");
