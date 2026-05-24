@@ -516,6 +516,11 @@ h1.title .dot{ color:var(--accent); }
   border-color: var(--accent-2);
   box-shadow: 0 0 0 3px var(--accent-2-bg);
 }
+button.marker{ padding:0; cursor:pointer; appearance:none; -webkit-appearance:none; position:relative; }
+button.marker::after{ content:""; position:absolute; inset:-9px; border-radius:50%; }  /* bigger tap target */
+button.marker:hover{ border-color: var(--accent); box-shadow: 0 0 0 3px rgba(201,138,71,.20); }
+.book.read button.marker:hover{ box-shadow: 0 0 0 3px var(--accent-2-bg); border-color: var(--accent-2); opacity:.85; }
+button.marker:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
 .book .title{ font-size:15px; line-height:1.45; color: var(--ink); }
 .book .note{
   display:block;
@@ -988,15 +993,21 @@ function sortKeys(map){
 
 function bookRowHTML(b, q){
   const cls = ["book"];
-  if (b.read === "yes" || b.read === true) cls.push("read");
+  const _isRead = (b.read === "yes" || b.read === true);
+  if (_isRead) cls.push("read");
+  const _ownedToggle = !b.elsewhere && state.view !== "__wishlist__";
+  const _rk = (b.title||"").trim().toLowerCase() + "|" + (b.author||"").trim().toLowerCase();
   const badges = [];
   if (b.series)                            badges.push(`<span class="badge series">${esc(b.series)}</span>`);
   const _lb = langBadge(b); if (_lb) badges.push(`<span class="badge en">${esc(_lb)}</span>`);
   if (b.dup && Number(b.dup) > 1)          badges.push(`<span class="badge dup">×${esc(b.dup)}</span>`);
   if (b.elsewhere)                         badges.push(`<span class="badge elsewhere">🌍 elsewhere</span>`);
   const note = b.notes ? `<span class="note">${highlight(b.notes, q)}</span>` : "";
+  const marker = _ownedToggle
+    ? `<button class="marker readtoggle" type="button" data-rk="${esc(_rk)}" aria-pressed="${_isRead}" aria-label="${_isRead ? 'მონიშნე წაუკითხავად' : 'მონიშნე წაკითხულად'}" title="${_isRead ? 'წაკითხულია — დააჭირე მოსახსნელად' : 'მონიშნე წაკითხულად'}"></button>`
+    : `<span class="marker" aria-hidden="true"></span>`;
   return `<li class="${cls.join(" ")}">
-    <span class="marker" aria-hidden="true"></span>
+    ${marker}
     <span>
       <span class="title">${highlight(b.title||"", q)}${badges.join("")}</span>
       ${note}
@@ -1220,6 +1231,19 @@ function wire(){
   });
 
   $('#tree').addEventListener("click", e => {
+    const rt = e.target.closest(".readtoggle");
+    if (rt){
+      e.stopPropagation();
+      const key = rt.dataset.rk;
+      let cur = false;
+      for (const b of DATA.books){ if (bookKey(b) === key && (b.read === "yes" || b.read === true)){ cur = true; break; } }
+      const next = cur ? "" : "yes";
+      for (const b of DATA.books){ if (bookKey(b) === key) b.read = next; }
+      const ov = loadReadOv(); ov[key] = next ? 1 : 0; saveReadOv(ov);
+      DATA.totals = computeTotals();
+      renderStats(); render();
+      return;
+    }
     const head = e.target.closest(".group-head"); if (!head) return;
     const group = head.closest(".group");
     const key = group.dataset.key;
@@ -1359,6 +1383,18 @@ function computeTotals(){
            readInLibrary, readElsewhere, wishlist: DATA.wishlist.length, byCategory: cat };
 }
 
+/* Read-status overrides for existing books, keyed by title|author so all
+   duplicate/multi-volume rows of a work stay in sync. Saved per-browser
+   (becomes cloud-synced at the Firebase step). */
+const READ_KEY = "libReadOverrides_v1";
+function bookKey(b){ return (b.title||"").trim().toLowerCase() + "|" + (b.author||"").trim().toLowerCase(); }
+function loadReadOv(){ try{ return JSON.parse(localStorage.getItem(READ_KEY) || "{}"); }catch(e){ return {}; } }
+function saveReadOv(o){ try{ localStorage.setItem(READ_KEY, JSON.stringify(o)); }catch(e){} }
+function applyReadOverrides(){
+  const ov = loadReadOv();
+  for (const b of DATA.books){ const k = bookKey(b); if (k in ov) b.read = ov[k] ? "yes" : ""; }
+}
+
 function refreshAll(){ DATA.totals = computeTotals(); renderTabs(); renderStats(); render(); }
 
 function syncAbChecks(){
@@ -1413,6 +1449,7 @@ function wireAddBook(){
 
 document.addEventListener("DOMContentLoaded", () => {
   applyStoredAdds();
+  applyReadOverrides();
   DATA.totals = computeTotals();
   renderTabs();
   renderStats();
