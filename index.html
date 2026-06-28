@@ -524,6 +524,18 @@ button.marker::after{ content:""; position:absolute; inset:-9px; border-radius:5
 button.marker:hover{ border-color: var(--accent); box-shadow: 0 0 0 3px rgba(201,138,71,.20); }
 .book.read button.marker:hover{ box-shadow: 0 0 0 3px var(--accent-2-bg); border-color: var(--accent-2); opacity:.85; }
 button.marker:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+.book .rowdel{
+  flex:none; margin-left:auto; align-self:center;
+  width:24px; height:24px; border-radius:6px;
+  display:inline-flex; align-items:center; justify-content:center;
+  font-size:13px; line-height:1; opacity:0;
+  color:var(--muted);
+  transition:opacity .15s var(--ease), background .15s var(--ease), color .15s var(--ease);
+}
+.book:hover .rowdel, .book:focus-within .rowdel{ opacity:.6; }
+.book .rowdel:hover{ opacity:1; color:var(--accent-3); background:rgba(176,110,42,.14); }
+.book .rowdel:focus-visible{ outline:2px solid var(--accent-3); outline-offset:1px; opacity:1; }
+body:not(.can-edit) .rowdel{ display:none; }
 .book .title{ font-size:15px; line-height:1.45; color: var(--ink); }
 .book .note{
   display:block;
@@ -746,6 +758,10 @@ body:not(.can-edit) .readtoggle{ pointer-events:none; cursor:default; }
             <select id="ab-category">
               <option>მხატვრული</option><option>არამხატვრული</option><option>საბავშვო</option><option>პოეზია / ლექსები</option>
             </select>
+          </label>
+          <label class="fld" id="ab-subcat-fld" style="display:none">Subcategory
+            <input id="ab-subcat" list="ab-subcats" autocomplete="off" placeholder="აირჩიე ან ჩაწერე ახალი">
+            <datalist id="ab-subcats"></datalist>
           </label>
         </div>
         <div class="frow">
@@ -1026,12 +1042,14 @@ function bookRowHTML(b, q){
   const marker = _ownedToggle
     ? `<button class="marker readtoggle" type="button" data-rk="${esc(_rk)}" aria-pressed="${_isRead}" aria-label="${_isRead ? 'მონიშნე წაუკითხავად' : 'მონიშნე წაკითხულად'}" title="${_isRead ? 'წაკითხულია — დააჭირე მოსახსნელად' : 'მონიშნე წაკითხულად'}"></button>`
     : `<span class="marker" aria-hidden="true"></span>`;
+  const delBtn = `<button class="rowdel" type="button" data-del="${esc(_rk)}" aria-label="წიგნის წაშლა" title="წიგნის წაშლა">🗑</button>`;
   return `<li class="${cls.join(" ")}">
     ${marker}
     <span>
       <span class="title">${highlight(b.title||"", q)}${badges.join("")}</span>
       ${note}
     </span>
+    ${delBtn}
   </li>`;
 }
 
@@ -1251,6 +1269,23 @@ function wire(){
   });
 
   $('#tree').addEventListener("click", e => {
+    const del = e.target.closest(".rowdel");
+    if (del){
+      e.stopPropagation();
+      if (!document.body.classList.contains("can-edit")) return;
+      const key = del.dataset.del;
+      const [dt, da] = key.split("|");
+      if (!confirm(`წავშალო „${dt || ""}“${da ? " — " + da : ""}? ეს ვერ დაბრუნდება.`)) return;
+      const filt = arr => (arr || []).filter(b => bookKey(b) !== key);
+      DATA.books    = filt(DATA.books);
+      DATA.wishlist = filt(DATA.wishlist);
+      DATA.elsewhere = filt(DATA.elsewhere);
+      cloudSave();
+      DATA.totals = computeTotals();
+      refreshSubcatOptions();
+      renderTabs(); renderStats(); render();
+      return;
+    }
     const rt = e.target.closest(".readtoggle");
     if (rt){
       e.stopPropagation();
@@ -1485,7 +1520,30 @@ function initFirebase(){
   });
 }
 
-function refreshAll(){ DATA.totals = computeTotals(); renderTabs(); renderStats(); render(); }
+function refreshAll(){ DATA.totals = computeTotals(); refreshSubcatOptions(); renderTabs(); renderStats(); render(); }
+
+/* Nonfiction subcategory combobox — seeded list + whatever already exists in DATA */
+const NONFIC_SUBCATS = [
+  "ისტორიული","ფილოსოფიური","ავტობიოგრაფია / მემუარები","დოკუმენტური",
+  "შემეცნებითი / სამეცნიერო","სასწავლი","ბიზნესი / ეკონომიკა"
+];
+function refreshSubcatOptions(){
+  const dl = $('#ab-subcats'); if (!dl) return;
+  const set = new Set(NONFIC_SUBCATS);
+  for (const arr of [DATA.books, DATA.wishlist, DATA.elsewhere]){
+    for (const b of (arr || [])){ if (b && b.subcategory) set.add(b.subcategory); }
+  }
+  dl.innerHTML = Array.from(set)
+    .sort((a,b) => String(a).localeCompare(String(b), ["ka","en"], {sensitivity:"base"}))
+    .map(s => `<option>${esc(s)}</option>`).join("");
+}
+function syncAbSubcat(){
+  const cat = $('#ab-category'), fld = $('#ab-subcat-fld');
+  if (!cat || !fld) return;
+  const show = cat.value === "არამხატვრული";
+  fld.style.display = show ? "" : "none";
+  if (!show && $('#ab-subcat')) $('#ab-subcat').value = "";
+}
 
 function syncAbChecks(){
   const want = $('#ab-want'), read = $('#ab-read'), lbl = $('#ab-lbl-read');
@@ -1505,7 +1563,9 @@ function addBook(){
     id: Date.now(), title, author,
     country: $('#ab-country').value,
     category: $('#ab-category').value,
-    subcategory: "", series: vol > 1 ? `1-${vol}` : "", notes: "",
+    subcategory: ($('#ab-category').value === "არამხატვრული" && $('#ab-subcat'))
+      ? $('#ab-subcat').value.trim() : "",
+    series: vol > 1 ? `1-${vol}` : "", notes: "",
     lang: lang,
     read: (!want && $('#ab-read').checked) ? "yes" : ""
   };
@@ -1518,6 +1578,8 @@ function addBook(){
   $('#addForm').reset();
   $('#ab-flag').textContent = "📍";
   syncAbChecks();
+  refreshSubcatOptions();
+  syncAbSubcat();
   $('#ab-title').focus();
 }
 
@@ -1532,6 +1594,10 @@ function wireAddBook(){
     if (open) setTimeout(() => $('#ab-title').focus(), 260);
   });
   $('#ab-want').addEventListener("change", syncAbChecks);
+  const catSel = $('#ab-category');
+  if (catSel) catSel.addEventListener("change", syncAbSubcat);
+  refreshSubcatOptions();
+  syncAbSubcat();
   $('#addForm').addEventListener("submit", e => { e.preventDefault(); addBook(); });
   const cf = $('#ab-country');
   if (cf) cf.addEventListener("input", () => { $('#ab-flag').textContent = flagFor(cf.value); });
